@@ -105,6 +105,44 @@ model_varnames = {'den400': ['rho_400km', 'Density at 400 km.',
                   }
 
 
+def _extract_tar_safely(tar_path, dest_dir):
+    """Extract a tar archive without writing outside dest_dir.
+
+    WAM-IPE tarballs may come from shared model runs, so member names cannot be
+    trusted. On Python versions that provide tarfile extraction filters
+    (PEP 706) the 'data' filter is used, matching download_TestData.py. On
+    older interpreters each member is checked before anything is extracted:
+    only regular files and directories are allowed, and every member must
+    resolve inside dest_dir.
+    """
+    import os
+    import tarfile
+
+    with tarfile.open(tar_path) as tar:
+        if hasattr(tarfile, 'data_filter'):
+            tar.extractall(dest_dir, filter='data')
+            return
+
+        root = os.path.realpath(dest_dir)
+
+        def _inside_root(path):
+            resolved = os.path.realpath(path)
+            try:
+                return os.path.commonpath([root, resolved]) == root
+            except ValueError:  # different drives on Windows
+                return False
+
+        for member in tar.getmembers():
+            target = os.path.join(root, member.name)
+            if (not (member.isfile() or member.isdir())
+                    or os.path.isabs(member.name)
+                    or not _inside_root(target)):
+                raise ValueError(
+                    'Refusing to extract unsafe tar member %r from %s'
+                    % (member.name, tar_path))
+        tar.extractall(dest_dir)
+
+
 def MODEL():
     from time import perf_counter
     from os.path import basename
@@ -191,12 +229,9 @@ def MODEL():
                 files = sorted(RU.glob(file_dir+'*.nc'))
                 if len(files) == 0:  # find tar files and untar them
                     print('Decompressing files...this may take a moment.')
-                    import tarfile
                     tar_files = RU.glob(file_dir+'*.tar')
                     for file in tar_files:
-                        tar = tarfile.open(file)
-                        tar.extractall(file_dir)
-                        tar.close()
+                        _extract_tar_safely(file, file_dir)
                     files = sorted(RU.glob(file_dir+'*.nc'))
 
                 # create h0 file containing km_ilev
